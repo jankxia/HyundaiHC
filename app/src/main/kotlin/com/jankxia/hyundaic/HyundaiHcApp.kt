@@ -3,6 +3,7 @@ package com.jankxia.hyundaic
 import androidx.multidex.MultiDexApplication
 import com.jankxia.hyundaic.connection.ConnectionController
 import com.jankxia.hyundaic.connection.Phase
+import com.jankxia.hyundaic.diagnostics.CrashHandler
 import com.jankxia.hyundaic.diagnostics.LogRecorder
 import com.jankxia.hyundaic.startup.BootStart
 import com.jankxia.hyundaic.startup.ProjectionSurfacer
@@ -45,6 +46,8 @@ class HyundaiHcApp : MultiDexApplication() {
         super.onCreate()
         // 一启动就开始记自己的日志（「设置 → 诊断 → 导出诊断日志」用），越早越能把启动过程记全。
         LogRecorder.start(this)
+        // 闪退的堆栈也写进同一个日志文件：车机上读不到 logcat，不打下来就什么线索都没有。
+        CrashHandler.install(this, "${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})")
         registerActivityLifecycleCallbacks(uiVisibility)
         // 有线开始时无线让出等回连，有线结束后无线再回到等待。
         connection.addHostListener {

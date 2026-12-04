@@ -448,18 +448,20 @@ class WirelessController(
                 return blocked(kind, WirelessNotice.IdentityInvalid(loaded.reason), AutoHold.IDENTITY_MISSING)
         }
         // 二维码、握手、认证里的车机身份都由它推出，必须是真实地址：读不到就只能让车主填。
-        val systemAddress = DeviceInfo.systemBluetoothAddress()
+        val systemAddress = DeviceInfo.systemBluetoothAddress(app)
         val bluetooth = BluetoothAddressPolicy.chooseForWireless(systemAddress, settings.manualBluetoothAddress)
         val address = bluetooth.address
             ?: return blocked(kind, WirelessNotice.BluetoothAddressMissing, AutoHold.BLUETOOTH_ADDRESS_MISSING)
-        // 无线用系统里读到的真实地址；手填的只在读不到时用。手填的像编出来的地址时，界面提醒一句。
-        val manual = BluetoothAddressPolicy.normalize(settings.manualBluetoothAddress)
-        if (bluetooth.source == BluetoothSource.SYSTEM_PROPERTY && manual != null && manual != address) {
-            Log.i(TAG, "手填的蓝牙地址和系统里读到的不同：无线用系统里的真实地址，手填的只用于有线")
+        // 无线用手填的优先：系统里读到的地址可能是别的设备的（厂商属性猜错时看起来完全合法），
+        // 二维码带着错地址时手机连不上车机蓝牙、车机这边只停在等扫码，比读不到更难查。
+        if (bluetooth.source == BluetoothSource.MANUAL && systemAddress != null && systemAddress != address) {
+            Log.i(TAG, "手填的蓝牙地址和系统里读到的不一样：无线用手填的（$address），系统读到的是 $systemAddress")
         }
-        val addressMismatch = bluetooth.source == BluetoothSource.MANUAL && BluetoothAddressPolicy.isLocallyAdministered(address)
+        val addressMismatch = bluetooth.source == BluetoothSource.MANUAL &&
+            systemAddress == null &&
+            BluetoothAddressPolicy.isLocallyAdministered(address)
         if (addressMismatch) {
-            Log.w(TAG, "读不到系统里的蓝牙地址，用的是手填的；它像是编出来的地址，不是车机真实地址时扫码后不会有反应")
+            Log.w(TAG, "系统里读不到蓝牙地址，用的是手填的；它像是编出来的地址，不是车机真实地址时扫码后不会有反应")
         }
         val adapter = BluetoothStatus.adapter(app)
             ?: return blocked(kind, WirelessNotice.BluetoothUnsupported, AutoHold.BLUETOOTH_OFF)
@@ -780,7 +782,7 @@ class WirelessController(
     private fun reconnectConditions(forDial: Boolean = false): ReconnectPolicy.Conditions {
         val adapter = BluetoothStatus.adapter(app)
         val sdk = Build.VERSION.SDK_INT
-        val address = BluetoothAddressPolicy.chooseForWireless(DeviceInfo.systemBluetoothAddress(), settings.manualBluetoothAddress).address
+        val address = BluetoothAddressPolicy.chooseForWireless(DeviceInfo.systemBluetoothAddress(app), settings.manualBluetoothAddress).address
         return ReconnectPolicy.Conditions(
             enabled = forDial || wirelessPrefs.connectOnBluetooth,
             wiredOnly = wirelessPrefs.wiredOnly,

@@ -14,18 +14,39 @@ class BluetoothAddressPolicyTest {
     private val manual = "02:12:34:56:78:9A"
 
     @Test
-    fun wirelessPrefersSystemPropertyThenManual() {
-        assertEquals(
-            BluetoothChoice(property, BluetoothSource.SYSTEM_PROPERTY),
-            BluetoothAddressPolicy.chooseForWireless(property, manual),
-        )
-        assertEquals(BluetoothChoice(manual, BluetoothSource.MANUAL), BluetoothAddressPolicy.chooseForWireless(null, manual))
+    fun wirelessPrefersManualThenSystemProperty() {
+        // 手填的优先：系统属性可能读到的是别的设备的地址，二维码带错地址时手机永远连不上、车机还不报错。
         assertEquals(
             BluetoothChoice(manual, BluetoothSource.MANUAL),
-            BluetoothAddressPolicy.chooseForWireless("02:00:00:00:00:00", manual),
-            "系统属性是占位值时退到手填的",
+            BluetoothAddressPolicy.chooseForWireless(property, manual),
+        )
+        assertEquals(
+            BluetoothChoice(property, BluetoothSource.SYSTEM_PROPERTY),
+            BluetoothAddressPolicy.chooseForWireless(property, null),
+            "没手填时用系统里读到的",
+        )
+        assertEquals(
+            BluetoothChoice(property, BluetoothSource.SYSTEM_PROPERTY),
+            BluetoothAddressPolicy.chooseForWireless(property, "02:00:00:00:00:00"),
+            "手填的是占位值时用系统里读到的",
         )
         assertEquals(BluetoothChoice(null, BluetoothSource.UNAVAILABLE), BluetoothAddressPolicy.chooseForWireless(null, ""))
+    }
+
+    @Test
+    fun propertyKeysCoverCommonVendorsAndHaveNoDuplicates() {
+        assertEquals(BluetoothAddressPolicy.SYSTEM_PROPERTY_KEY, BluetoothAddressPolicy.PROPERTY_KEYS.first())
+        assertEquals(true, "persist.vehicle.bt.mac_addr" in BluetoothAddressPolicy.PROPERTY_KEYS, "德赛西威一类车机的属性")
+        assertEquals(
+            BluetoothAddressPolicy.PROPERTY_KEYS.size,
+            BluetoothAddressPolicy.PROPERTY_KEYS.distinct().size,
+            "不能有重复",
+        )
+        assertEquals(
+            BluetoothAddressPolicy.SETTINGS_KEYS.size,
+            BluetoothAddressPolicy.SETTINGS_KEYS.distinct().size,
+            "不能有重复",
+        )
     }
 
     @Test

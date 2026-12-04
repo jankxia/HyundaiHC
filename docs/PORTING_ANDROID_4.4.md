@@ -485,17 +485,17 @@ BUILD SUCCESSFUL in 3m 40s
 - 以上只有编译与 JVM 单测支撑，**没有 4.4 真机证据**（本地无 API 19 镜像）；真车回报后再补"实测记录"。
 ## 阶段 9：开机自启 + 可选延迟（车机开机后自动进 HyundaiHC）
 
-**起因（车主诉求）**：车机开机后要自己打开 HyundaiHC，但开机那一刻系统还没缓过来——WiFi、蓝牙没就绪，桌面可能后起来把界面盖住；安卓 10 起后台应用打开界面还要悬浮窗权限，早开等于白开。所以给一个可选的延迟：**5 / 10 / 15 / 30 / 40 / 50 / 60 秒**，默认 30 秒。
+**起因（车主诉求）**：车机开机后要自己打开 HyundaiHC，但开机那一刻系统还没缓过来——WiFi、蓝牙没就绪，桌面可能后起来把界面盖住；安卓 10 起后台应用打开界面还要悬浮窗权限，早开等于白开。所以给一个可选的延迟：**5 / 10 / 15 秒**，默认 10 秒。
 
 **做法**：收到 `BOOT_COMPLETED` 不马上打开，先用 `AlarmManager` 排一个"到点再打开"的闹钟；闹钟响时由独立的接收器把后面那一步接着做完（和原来收到开机广播后完全相同的流程：静默连接开着走后台等待，否则打开界面）。开关仍然是开机广播接收器的启用状态（原来那套），不新增第二份状态。
 
 | 改动 | 内容 |
 | --- | --- |
-| 新增 `app/.../startup/BootDelay.kt` | 纯逻辑（`BootDelayPolicy`）：可选档位 `CHOICES_SECONDS`、默认 30 秒、`normalize`（不认识的值回落默认）、`delayMillis`、界面说明文字、以及延迟动作 `ACTION_DELAYED_LAUNCH` |
+| 新增 `app/.../startup/BootDelay.kt` | 纯逻辑（`BootDelayPolicy`）：可选档位 `CHOICES_SECONDS`、默认 10 秒、`normalize`（不认识的值回落默认）、`delayMillis`、界面说明文字、以及延迟动作 `ACTION_DELAYED_LAUNCH` |
 | `startup/BootStart.kt` | 新增 `launchDelaySeconds` / `setLaunchDelaySeconds`（存在 `hyundaic-boot` 里）、`scheduleDelayedLaunch`（`ELAPSED_REALTIME_WAKEUP` + `setExact`，安卓 12 没给精确闹钟权限时退 `set`）、`cancelDelayedLaunch`（关开关时撤闹钟） |
 | `startup/BootStartReceiver.kt` | 收到开机广播先排延迟闹钟，排上就放手（不占广播）；排不上当场打开。新增 `BootDelayReceiver`（只认本应用排的闹钟，`exported=false`），到点调同一个 `startBootAction` |
 | `AndroidManifest.xml` | 注册 `.startup.BootDelayReceiver`（不导出；开机接收器仍是默认停用、由设置开关启用） |
-| `MainActivity` | 首页新增「开机自启」：开关 + 七档延迟按钮（选中的高亮）+ 说明行；开关切到关时顺手撤掉已排的闹钟 |
+| `MainActivity` | 首页新增「开机自启」：开关 + 三档延迟按钮（选中的高亮）+ 说明行；开关切到关时顺手撤掉已排的闹钟 |
 
 **为什么用 `ELAPSED_REALTIME_WAKEUP`**：开机那一刻系统墙上时钟往往还没校准，网络对时之后 RTC 会跳一下；按"开机以来的时长"算才准，也免得车主改时间把闹钟改飞。
 
@@ -512,3 +512,60 @@ BUILD SUCCESSFUL in 3m 40s
 - 安卓 10 起后台打开界面要「显示在其他应用上层」权限；没有时闹钟照响、界面出不来，日志记 `BLOCKED_NO_OVERLAY`。
 - 安卓 12 起没给精确闹钟授权时退回普通闹钟，实际延迟误差几秒（车机 4.4 无此问题）。
 - 延迟期间进程仍可能被系统收掉：闹钟由系统拉起进程，功能不受影响，但那条 `goAsync` 广播的宽限期已经过了，只影响日志里的"多久打开"统计。
+
+## 阶段 10：借上游 android4 支线的三处硬骨头（2026-12-04）
+
+上游另有一条 `LinkeZhang/OpenHC` 的 `android4-support` 支线（minSdk 16，安卓 4.1～7.x），实测平台是安卓 4.2 车机、
+rk3399（7.1.2）、TNT go（9）。它趟过的坑里有三处对帕里斯帝这套组合直接有用，本阶段照它的做法移植，不搬它的界面。
+
+### 10.1 车机蓝牙地址：多路读 + 手填优先
+
+| 文件 | 改动 |
+| --- | --- |
+| `connection/BluetoothAddressPolicy.kt` | 新增 `PROPERTY_KEYS`（19 个厂商属性，含德赛西威一类车机的 `persist.vehicle.bt.mac_addr`）和 `SETTINGS_KEYS`（4 个系统设置键）；`chooseForWireless` 改成**手填优先** |
+| `connection/DeviceInfo.kt` | `systemBluetoothAddress(context)` 依次试：蓝牙服务内部接口（反射 `mService.getAddress()`）→ 19 个属性 → `Settings.Global`/`Settings.Secure` → 公开 `getAddress()`；每个值都过一遍 `normalize`，占位值直接跳过。新增 `bluetoothAddressCandidates(context)` 把每个来源的值摊开给设置页做诊断 |
+| `ConnectionController` / `WirelessController` | 调用处传 `app`，把读地址的来源范围放大到系统设置 |
+
+**为什么无线要手填优先**：安卓 6 起公开接口一律给 `02:00:00:00:00:00`，只能猜厂商把真地址写在哪个属性里。猜错会读到一个
+看起来完全合法、其实是别的设备的地址，二维码里就带着它——手机拿去连车机蓝牙永远连不上，车机这边只停在「等扫码」、
+不报任何错。车主照着车机「关于本机」手填的那份一定是对的，所以让它压过系统读到的值。有线仍按原样（手填优先），
+两条路在这里不再分叉。
+
+### 10.2 RFCOMM 监听：三种开法 × 十轮重试 + 归因
+
+| 文件 | 改动 |
+| --- | --- |
+| `platform/bluetooth/RfcommListeners.kt`（新增） | 三种带服务记录的开法轮着试：不加密 → 只加密（反射隐藏接口）→ 加密+认证；一轮全失败等 300ms 再来，最多 10 轮（对齐 AOSP 的 `BluetoothOppRfcommListener` / `BluetoothPbapService`）。另有「按通道号开监听」探针，用来区分「只是服务记录登记被拒」和「整个 RFCOMM 起不来」，以及 `diagnose()` 归因（装错用户 / 蓝牙服务没绑上 / 协议栈拒绝） |
+| `platform/bluetooth/RfcommServer.kt` | 开监听改走 `RfcommListeners.openWithServiceRecord(..., cancelled = { isListenerClosed() })`；全失败时把「试了几轮、每种开法的报错、车机蓝牙现状、探针结论」拼成一段话交给界面和日志 |
+| `platform/src/test/.../RfcommListenersTest.kt`（新增） | 十轮×300ms 的节奏、两轮之间只等一次、取消后不再重试、`InvocationTargetException` 必须接住（否则监听线程被带崩）、没权限要报成「没有蓝牙权限」而不是「协议栈拒绝」 |
+
+**为什么值得改**：安卓 4.4 的 `BluetoothSocket.bindListen()` 把四种失败（服务没绑上 / 跨进程失败 / 系统拒绝 / 读通道号失败）
+共用 `-1`，`BluetoothAdapter` 只拼成一句 `IOException("Error: -1")`。只试一次、几十毫秒内失败就报错，正好撞在
+「车机刚上电、蓝牙刚被唤醒」的时间窗上；报错也分不出原因，只能靠猜。
+
+### 10.3 闪退现场：全局崩溃捕获直接落盘
+
+| 文件 | 改动 |
+| --- | --- |
+| `diagnostics/CrashHandler.kt`（新增） | 装 `Thread.setDefaultUncaughtExceptionHandler`：把完整堆栈（含 `Caused by`）+ 版本号 + 机型 + 系统版本 + 线程名 + 时间**同步**写进 `files/diagnostics/log.txt`，写完 `fd.sync()`；不受「记录连接日志」开关影响；记完把异常交回上一个处理器，系统该弹框照弹 |
+| `HyundaiHcApp` | `LogRecorder.start` 之后 `CrashHandler.install(this, "${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})")` |
+
+**为什么值得改**：车机上普通应用读不到 logcat（`READ_LOGS` 是系统签名权限），原来只在启动时去 `logcat -b crash` 捞上一次的
+崩溃记录——车机上这条经常是空的。真车一崩，导出包里什么都没有，只能靠猜是哪个版本的问题。
+
+### 验证
+
+- 单测：`:platform:testDebugUnitTest`（新增 `RfcommListenersTest` 9 条）、`:app:testDebugUnitTest`（`BluetoothAddressPolicyTest` 改为手填优先 + 属性表去重两条）。
+- 模拟器：装 0.2.12 冷启动不崩；「开机自启」「无线」两块界面行为不变（本轮不动界面）。
+- 未验证：所有改动都还没在帕里斯帝真车上跑过；蓝牙地址多路读取要等真车确认哪一路读到的是「关于本机」里的地址。
+
+### 已知限制
+
+- `bluetoothAddressCandidates` 目前没有界面入口（设置页的「自动读取」还是旧的一段文本框），等界面下一轮再挂。
+- 探针要开 30 个通道，失败路径上会多花一两秒；只在真的开不出监听时走。
+- 上游那条支线的用户态 TCP/IP 栈（避开车机常开的代理抢 VPN）没有移植：帕里斯帝上还没遇到代理冲突，先不引入这层复杂度。
+
+**变更（2026-12-04）：档位从 5/10/15/30/40/50/60 收成 5/10/15，默认 10 秒。**
+
+30 秒以上的四档在实际使用里没用上（车主只用 5～15 秒那三档），按钮多一行反而挤，去掉。
+旧版本存下的 `boot_delay_seconds=30/40/50/60` 由 `BootDelayPolicy.normalize` 落回 10 秒；上面的端到端记录是改动前按 30 秒档做的，保留作证据。

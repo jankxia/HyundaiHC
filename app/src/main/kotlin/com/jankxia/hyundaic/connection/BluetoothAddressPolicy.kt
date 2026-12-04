@@ -4,7 +4,7 @@ import com.jankxia.hyundaic.core.common.identity.BluetoothAddress
 
 /** 车机蓝牙地址取自哪里。 */
 enum class BluetoothSource {
-    /** 车机系统属性。 */
+    /** 车机系统里读到的（系统属性、系统设置、蓝牙服务内部接口）。 */
     SYSTEM_PROPERTY,
 
     /** 用户在设置里手填。 */
@@ -20,19 +20,56 @@ data class BluetoothChoice(val address: String?, val source: BluetoothSource)
 /**
  * 车机蓝牙地址怎么定。纯逻辑。
  *
- * 安卓 6.0 起普通应用读不到本机蓝牙地址（系统只给 `02:00:00:00:00:00`）。有的车机系统把它放在一个普通应用可读的
- * 系统属性里（部分车机把它写在 `persist.sys.bt_addr`）。用户在设置里手填了有效地址时优先用手填的
- * （车主可以借此覆盖系统的值，例如让本应用和车机上另一个投屏应用用不同的身份）；没填就用系统属性；都没有按取不到处理。
+ * 安卓 6.0 起普通应用读不到本机蓝牙地址（公开接口只给 `02:00:00:00:00:00`）。车机厂商通常会在各自的系统属性或系统设置里
+ * 留一份，各家名字都不一样（见 [PROPERTY_KEYS] / [SETTINGS_KEYS]），只能挨个试；试不到再让车主手填。
  *
  * 地址参与 carInfo、控制通道握手、认证身份和设备信息里的本机标识：**地址变了，手机会把车机当成另一台车**，
  * 之前的配对记录对不上，要重新输入连接码。
  */
 object BluetoothAddressPolicy {
+
+    /** 最常用的那个属性名，保留给文档和旧代码引用。 */
     const val SYSTEM_PROPERTY_KEY = "persist.sys.bt_addr"
+
+    /**
+     * 车机可能用来存本机蓝牙地址的系统属性名，按可靠性从高到低排。
+     * 各家方案商写法不同（高通、联发科、瑞芯微、比亚迪、长城等都有各自的），全部试一遍。
+     */
+    val PROPERTY_KEYS = listOf(
+        "persist.sys.bt_addr",
+        // 德赛西威一类车机把地址写在这里，普通应用可读。老车机上这类平台不少，放在前面优先试。
+        "persist.vehicle.bt.mac_addr",
+        "persist.vendor.bt.bdaddr",
+        "persist.bluetooth.bdaddr",
+        "ro.bt.bdaddr_path_addr",
+        "persist.service.bdroid.bdaddr",
+        "ro.boot.btmacaddr",
+        "net.hostname.bt",
+        "persist.sys.bt.mac",
+        "ro.bt.bdaddr",
+        "bluetooth.address",
+        "persist.bt.mac",
+        "ro.bt.mac",
+        "ro.bluetooth.address",
+        "ro.vendor.bt.bdaddr",
+        "persist.radio.btmacaddr",
+        "persist.vendor.qcom.bluetooth.bdaddr",
+        "bt_mac",
+        "ro.product.bt.address",
+    )
+
+    /** Settings.Global / Settings.Secure 里可能存着本机蓝牙地址的键。 */
+    val SETTINGS_KEYS = listOf(
+        "bluetooth_address",
+        "bluetooth_addr",
+        "bt_address",
+        "bt_mac_address",
+    )
 
     /** 全 0、全 F：属性没初始化或读错了。 */
     private val INVALID = setOf("00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF", BluetoothAddress.UNAVAILABLE)
 
+    /** 有线用的地址：手填优先（车主可以借此让本应用和车机上另一个投屏应用用不同身份）。 */
     fun choose(systemProperty: String?, manual: String?): BluetoothChoice {
         normalize(manual)?.let { return BluetoothChoice(it, BluetoothSource.MANUAL) }
         normalize(systemProperty)?.let { return BluetoothChoice(it, BluetoothSource.SYSTEM_PROPERTY) }
@@ -40,12 +77,16 @@ object BluetoothAddressPolicy {
     }
 
     /**
-     * 无线连接用的地址：系统里读到的优先，读不到才用手填的。二维码里的地址手机要拿去直接连车机蓝牙，
-     * 必须是车机真实地址；有线那边手填优先（可以借它换一个身份），无线不行。
+     * 无线连接用的地址：**手填的优先**，没填才用系统里读到的。
+     *
+     * 为什么手填优先：从系统读地址本来就没有可靠办法（安卓 6 起公开接口一律给占位值），只能去猜厂商写在哪个属性里。
+     * 猜错了会读到一个**看起来合法、其实是别的设备**的地址，二维码里就带着错地址，手机拿去连车机蓝牙永远连不上，
+     * 车机这边只停在「等扫码」、不报任何错——这比读不到更难查。车主照着车机「关于本机」填的那一份一定是真的，
+     * 所以让它压过系统读到的值；系统读到的只在没填时兜底。
      */
     fun chooseForWireless(systemProperty: String?, manual: String?): BluetoothChoice {
+        normalize(manual)?.let { return BluetoothChoice(manual, BluetoothSource.MANUAL) }
         normalize(systemProperty)?.let { return BluetoothChoice(it, BluetoothSource.SYSTEM_PROPERTY) }
-        normalize(manual)?.let { return BluetoothChoice(it, BluetoothSource.MANUAL) }
         return BluetoothChoice(null, BluetoothSource.UNAVAILABLE)
     }
 

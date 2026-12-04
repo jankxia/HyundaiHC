@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
 import android.os.SystemClock
+import com.jankxia.hyundaic.platform.log.Log
 import java.io.Closeable
 import java.io.IOException
 import java.util.UUID
@@ -85,25 +86,20 @@ class RfcommServer(
     // 权限由调用方在开始前确认；没有时系统抛 SecurityException，下面按开监听失败上报。
     @SuppressLint("MissingPermission")
     private fun run() {
-        val opened = try {
-            adapter.listenUsingInsecureRfcommWithServiceRecord(serviceName, uuid)
-        } catch (e: IOException) {
-            return failListen("开监听失败：${describe(e)}")
-        } catch (e: SecurityException) {
-            return failListen("没有蓝牙权限（安卓 12 起要「附近的设备」权限）：${describe(e)}")
-        } catch (e: RuntimeException) {
-            return failListen("开监听失败：${describe(e)}")
-        }
+        // 三种带服务记录的开法轮着试，最多 10 轮、每轮间隔 300ms（AOSP 自己开监听也是这么重试的）。
+        // 车机刚上电、蓝牙刚被唤醒时头几十毫秒内绑不上是常态，只试一次会白白失败。
+        val opened = RfcommListeners.openWithServiceRecord(adapter, serviceName, uuid, cancelled = { isListenerClosed() })
+        val openedSocket = opened.socket ?: return failListen(describeListenFailure(opened))
         val keep = synchronized(lock) {
-            if (!listenerClosed) server = opened
+            if (!listenerClosed) server = openedSocket
             !listenerClosed
         }
-        if (!keep) return closeQuietly(opened)
-        val channel = RfcommChannel.read(opened)
+        if (!keep) return closeQuietly(openedSocket)
+        val channel = RfcommChannel.read(openedSocket)
         if (!isListenerClosed()) events.onListening(channel)
 
         val client = try {
-            opened.accept()
+            openedSocket.accept()
         } catch (e: IOException) {
             if (!isListenerClosed()) events.onListenFailed("等连接时出错：${describe(e)}")
             return
@@ -171,11 +167,29 @@ class RfcommServer(
         if (!isListenerClosed()) events.onListenFailed(message)
     }
 
+    /**
+     * 开监听全失败时的说明：试过哪几种开法、车机蓝牙当时的状况、通道探针的结论、以及归因。
+     * 这几句合起来才能分清「装错用户 / 蓝牙服务没绑上 / 协议栈拒绝」到底是哪一种——只报「Error: -1」分不出来。
+     */
+    private fun describeListenFailure(opened: RfcommListeners.Attempt): String {
+        val probe = RfcommListeners.probeFixedChannels(adapter)
+        val text = buildString {
+            append("开监听失败（试了 ").append(opened.rounds).append(" 轮：").append(opened.how).append("）")
+            append("\n车机蓝牙：").append(RfcommListeners.environment(adapter))
+            append("\n补充检查：").append(probe.conclusion)
+            append("\n").append(RfcommListeners.diagnose(adapter, probe.conclusion, probe.detail))
+        }
+        Log.w(TAG, text)
+        return text
+    }
+
     private fun isListenerClosed() = synchronized(lock) { listenerClosed }
 
     private fun isConnectionClosed() = synchronized(lock) { connectionClosed }
 
     private companion object {
+        const val TAG = "HyundaiHC-Rfcomm"
+
         /** 关闭标记。 */
         val CLOSE = Any()
 

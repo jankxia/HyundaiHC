@@ -13,10 +13,10 @@ object BootDelayPolicy {
     const val ACTION_DELAYED_LAUNCH = "com.jankxia.hyundaic.action.DELAYED_BOOT_LAUNCH"
 
     /** 界面上的几档延迟（秒）。5 秒那档留给「开机广播来得晚、系统已经进桌面」的车机。 */
-    val CHOICES_SECONDS: List<Int> = listOf(5, 10, 15, 30, 40, 50, 60)
+    val CHOICES_SECONDS: List<Int> = listOf(5, 10, 15)
 
-    /** 默认延迟：30 秒，车机一般这时已经进桌面、WiFi 也连上了。 */
-    const val DEFAULT_SECONDS = 30
+    /** 默认延迟：10 秒。 */
+    const val DEFAULT_SECONDS = 10
 
     /** 存下来的值不管是谁写的，都落到一档合法的选择上；不认识的值回到默认。 */
     fun normalize(seconds: Int): Int = if (seconds in CHOICES_SECONDS) seconds else DEFAULT_SECONDS
