@@ -569,3 +569,29 @@ rk3399（7.1.2）、TNT go（9）。它趟过的坑里有三处对帕里斯帝�
 
 30 秒以上的四档在实际使用里没用上（车主只用 5～15 秒那三档），按钮多一行反而挤，去掉。
 旧版本存下的 `boot_delay_seconds=30/40/50/60` 由 `BootDelayPolicy.normalize` 落回 10 秒；上面的端到端记录是改动前按 30 秒档做的，保留作证据。
+
+
+## 阶段 11：把日志带出车机（0.2.13，2026-12-07）
+
+车主有公对公 USB 线，想把电脑直接接车机。结论与替代方案写在这里，免得以后重复讨论。
+
+### 为什么 A-A 线接不通
+
+- 帕里斯帝那个口跑 HiCar 时是 **USB host**（车机当主机接手机，`UsbManager` 拿设备、`android.hardware.usb.host`），能读 U 盘放歌也是 host 的表现；host 口不会以 device 身份枚举，电脑上不会出现 ADB 设备。
+- 两个 host 用 A-A 对插时两端 VBUS 都对外供 5V，会互相顶，可能烧车机 USB 供电或电脑主板。**接之前先用万用表量线另一端 A 头的 1 脚（VBUS）与 4 脚（GND）**：有 5V 就是 host 在供电，不要插。
+- 很多「公对公」线只有 VBUS/GND（充电线），插上毫无反应，别误判成车机不支持——先量 D+/D- 通断。
+- 就算枚举成功，还要车机固件里有「USB 调试」开关（常在工厂设置里，密码各家不同）并同意 RSA 授权弹窗；4.4 车机多数把它裁掉。
+
+### 走通的路：诊断日志经系统「保存到」写进 U 盘
+
+- 安卓 4.4 起有 SAF（`ACTION_CREATE_DOCUMENT`），系统文件选择器能选到可移动卷，由系统进程去写，应用不需要 `WRITE_EXTERNAL_STORAGE`，也绕开 KitKat 对二级存储的写限制。
+- `DiagnosticsExport.exportTo(context, uri)`：拿到车主选的 uri 后 `openOutputStream` 写入；完成提示用 `OpenableColumns.DISPLAY_NAME` 取文件名（「下载」里的 uri 末尾是内部编号 `1`，直接显示没意义）。
+- 安卓 10 起仍走 `MediaStore` 直存「下载/HyundaiHC」，不弹选择器。
+- 摘要新增「处理器」（`Build.CPU_ABI` / `CPU_ABI2`）与「USB 主机模式」（`FEATURE_USB_HOST`）两项，真机信息一次带全。
+- 首页新增「诊断 → 导出诊断日志」一栏（之前只有 Compose 版有导出入口，View 版一直是死代码）。
+
+### 验证
+
+- `:app:check` + `:platform:check` + `assembleRelease` 通过（2m31s）。
+- 模拟器（API 28）：点导出 → 系统「保存到」弹出、默认文件名 `hyundaic-diagnostics-20261207-125807.txt` → 保存 → 文件落进 `/sdcard/Download`（102 KB），logcat 打出「已导出：hyundaic-diagnostics-20261207-125807.txt」，文件头含版本 0.2.13(213)、API 28、ABI、屏幕、USB 主机模式=是。
+- 未验证：API 19 真车上系统「保存到」是否存在、能否列到 U 盘。车机若把 DocumentsUI 裁了，`ActivityNotFoundException` 会退回存 `Android/data/…/files/HyundaiHC`（此时需要用文件管理器自己拷到 U 盘）。

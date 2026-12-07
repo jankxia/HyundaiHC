@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -27,6 +28,7 @@ import com.jankxia.hyundaic.connection.CarHome
 import com.jankxia.hyundaic.connection.ConnectionController
 import com.jankxia.hyundaic.connection.DisplayArea
 import com.jankxia.hyundaic.connection.Notice
+import com.jankxia.hyundaic.diagnostics.DiagnosticsExport
 import com.jankxia.hyundaic.platform.log.Log
 import com.jankxia.hyundaic.platform.net.VpnConsent
 import com.jankxia.hyundaic.platform.wifi.WifiConnector
@@ -195,6 +197,7 @@ class MainActivity : Activity() {
         root.addView(buildWirelessSection())
         root.addView(buildHotspotConfig())
         root.addView(buildAutoStartSection())
+        root.addView(buildDiagnosticsSection())
 
         // 车机横屏高度只有 720px，热点配置区排在下面很容易出界；用 ScrollView 兜住，出界也能滚到。
         setContentView(ScrollView(this).apply {
@@ -274,6 +277,60 @@ class MainActivity : Activity() {
             BootDelayPolicy.describe(delay) +
                 "；车主在系统的自启动管理里禁掉本应用时这里会失效，安卓 10 起还要给「显示在其他应用上层」权限。"
         }
+    }
+
+    /**
+     * 诊断：把版本、系统、车机型号、关键设置和最近日志存成一个文本文件。车机上通常开不了 adb，
+     * 所以让车主在系统的「保存到」里选 U 盘，拔下来插电脑就是一个文件，发出来即可。
+     */
+    private fun buildDiagnosticsSection(): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(sectionTitle("诊断"))
+        box.addView(TextView(this).apply {
+            text = "连不上、闪退时点下面导出：生成一个文本文件，里面是版本、系统、车机和最近的运行日志（不含密码和完整地址）。" +
+                "插着 U 盘的话，在系统弹出的「保存到」里选 U 盘，文件就存到 U 盘上。"
+            textSize = 13f
+            setPadding(0, dp(6), 0, 0)
+        })
+        box.addView(buttonRow(actionButton("导出诊断日志") { exportDiagnostics() }))
+        return box
+    }
+
+    private fun exportDiagnostics() {
+        // 安卓 10 起系统允许直接写公共「下载」，不用车主挑位置。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            writeDiagnostics(null)
+            return
+        }
+        // 安卓 4.4～9：本应用没有存储权限、也写不进 U 盘，交给系统的「保存到」界面去写。
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TITLE, DiagnosticsExport.suggestedName())
+        }
+        try {
+            startActivityForResult(intent, REQ_EXPORT)
+        } catch (e: ActivityNotFoundException) {
+            Log.w(TAG, "这台车机没有「保存到」界面，改存本应用目录：${e.message}")
+            writeDiagnostics(null)
+        }
+    }
+
+    /** 写文件要几十毫秒到几秒（日志几 MB），放后台线程；[uri] 为空表示存系统默认位置。 */
+    private fun writeDiagnostics(uri: Uri?) {
+        Toast.makeText(this, "正在导出…", Toast.LENGTH_SHORT).show()
+        val app = applicationContext
+        Thread {
+            val result = if (uri == null) DiagnosticsExport.export(app) else DiagnosticsExport.exportTo(app, uri)
+            mainHandler.post {
+                val message = when (result) {
+                    is DiagnosticsExport.Result.Saved -> "已导出：${result.location}"
+                    is DiagnosticsExport.Result.Failed -> "导出失败：${result.reason}"
+                }
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                Log.i(TAG, message)
+            }
+        }.start()
     }
 
     /** 最小无线入口：开始/停止 + 状态行 + 二维码。 */
@@ -674,6 +731,11 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_EXPORT) {
+            val uri = if (resultCode == RESULT_OK) data?.data else null
+            if (uri != null) writeDiagnostics(uri) else Log.i(TAG, "车主取消了导出诊断日志")
+            return
+        }
         if (requestCode != REQ_VPN) return
         val kind = pendingStart
         pendingStart = null
@@ -701,6 +763,7 @@ class MainActivity : Activity() {
         const val REQ_MIC = 2
         const val REQ_VPN = 3
         const val REQ_WIRELESS = 4
+        const val REQ_EXPORT = 5
         const val POLL_MS = 500L
     }
 }

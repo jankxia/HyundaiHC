@@ -4,9 +4,11 @@ import android.annotation.TargetApi
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import com.jankxia.hyundaic.BuildConfig
 import com.jankxia.hyundaic.IdentityLoader
 import com.jankxia.hyundaic.connection.DeviceInfo
@@ -41,6 +43,10 @@ internal object DiagnosticsExport {
         class Failed(val reason: String) : Result()
     }
 
+    /** 建议的文件名（车主在系统的「保存到」里看到的就是它）。 */
+    fun suggestedName(now: Date = Date()): String =
+        DiagnosticsReport.fileName(SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(now))
+
     fun export(context: Context): Result {
         val app = context.applicationContext ?: context
         LogRecorder.flush()
@@ -48,6 +54,25 @@ internal object DiagnosticsExport {
         val name = DiagnosticsReport.fileName(SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(now))
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) saveToDownloads(app, name, now) else saveToAppFolder(app, name, now)
+        } catch (e: IOException) {
+            Result.Failed(describe(e))
+        } catch (e: RuntimeException) {
+            Result.Failed(describe(e))
+        }
+    }
+
+    /**
+     * 写到车主自己挑的位置（系统的「保存到」选出来的，通常是 U 盘）。安卓 4.4 的系统文件选择器就能选 U 盘，
+     * 而本应用没有存储权限、也写不进可移动卷，所以只走系统给的这个出口。
+     */
+    fun exportTo(context: Context, uri: Uri): Result {
+        val app = context.applicationContext ?: context
+        LogRecorder.flush()
+        return try {
+            val out: OutputStream = app.contentResolver.openOutputStream(uri) ?: throw IOException("打不开要写的文件")
+            out.use { writeReport(app, it, Date()) }
+            // 系统给的 uri 末尾常是内部编号（「下载」里就是 1），文件名才认得出来。
+            Result.Saved(displayName(app, uri) ?: "选好的位置")
         } catch (e: IOException) {
             Result.Failed(describe(e))
         } catch (e: RuntimeException) {
@@ -111,6 +136,15 @@ internal object DiagnosticsExport {
         }
     }
 
+    /** 给车主看的位置：优先文件名，查不到就用 uri。 */
+    private fun displayName(app: Context, uri: Uri): String? = try {
+        app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    } catch (e: RuntimeException) {
+        null
+    }
+
     /** 安卓 6.0 起才有按权限查的接口（调用前要确认版本，见 [facts]）。 */
     @TargetApi(Build.VERSION_CODES.M)
     private fun granted(app: Context, permission: String): Boolean =
@@ -130,7 +164,9 @@ internal object DiagnosticsExport {
             "系统" to "Android ${Build.VERSION.RELEASE}（API $sdk）",
             "车机" to "${Build.MANUFACTURER} / ${Build.BRAND} / ${Build.MODEL}（${Build.DEVICE}，${Build.HARDWARE}）",
             "固件" to Build.DISPLAY,
+            "处理器" to cpu(),
             "屏幕" to "${metrics.widthPixels}x${metrics.heightPixels}，${metrics.densityDpi} dpi",
+            "USB 主机模式" to yesNo(app.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST)),
             "界面大小" to "${AppSettings(app).uiScalePercent}%",
             "连接参数" to if (IdentityLoader.load(app) is IdentityLoader.Result.Loaded) "已带" else "缺",
             "系统读得到车机蓝牙地址" to yesNo(DeviceInfo.systemBluetoothAddress() != null),
@@ -152,6 +188,11 @@ internal object DiagnosticsExport {
     }
 
     private fun yesNo(value: Boolean) = if (value) "是" else "否"
+
+    /** 安卓 5.0 起有 `SUPPORTED_ABIS`，更早只有这两个字段（都是 API 8 就有）。 */
+    @Suppress("DEPRECATION")
+    private fun cpu(): String =
+        if (Build.CPU_ABI2.isNullOrBlank()) Build.CPU_ABI else "${Build.CPU_ABI} / ${Build.CPU_ABI2}"
 
     private fun describe(e: Throwable): String = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
 }
