@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.util.Log
+import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.security.SecureRandom
 import java.util.BitSet
@@ -93,8 +95,16 @@ object LegacyHotspot {
     @SuppressLint("MissingPermission")
     fun enable(manager: WifiManager, config: WifiConfiguration?, enabled: Boolean): Boolean {
         val method = setApMethod() ?: throw UnsupportedOperationException("这个系统没有 setWifiApEnabled（安卓 8.0 起用本地热点）")
+        // 开启时不能直接用新建的精简配置：部分厂商 ROM（实测现代/起亚/Telechips 安卓 4.4）的
+        // WifiApConfigStore 会额外 writeUTF 厂商私有字符串字段，新对象里这些字段为 null，
+        // 在 system_server 里抛 NPE 并触发整机重启。见 [hardenedConfiguration]。
+        val invokeConfig = if (enabled && config != null) {
+            hardenedConfiguration(manager, config)
+        } else {
+            config
+        }
         return try {
-            method.invoke(manager, config, enabled) as? Boolean ?: false
+            method.invoke(manager, invokeConfig, enabled) as? Boolean ?: false
         } catch (e: java.lang.reflect.InvocationTargetException) {
             when (val cause = e.cause) {
                 is SecurityException -> throw cause
@@ -103,6 +113,95 @@ object LegacyHotspot {
             }
         } catch (e: IllegalAccessException) {
             throw UnsupportedOperationException("读不到旧的热点接口：${e.message}", e)
+        }
+    }
+
+    /**
+     * 构造对厂商 ROM 安全的热点配置：
+     * 1. 优先以系统当前保存的热点配置为底——厂商扩展字段、频段/信道等都在这份对象里；
+     * 2. 覆盖成本次生成的 SSID、密码和 WPA2 加密，保证和二维码/连接码一致；
+     * 3. 把仍为 null 的字符串字段（含字符串数组元素）补成空串，避免厂商
+     *    `WifiApConfigStore.writeApConfiguration` 写盘时 `DataOutputStream.writeUTF(null)`
+     *    抛 NPE 拖死 system_server。
+     *
+     * 读不到系统配置时才退回全新对象，并同样做第 3 步补齐。
+     */
+    @Suppress("DEPRECATION")
+    internal fun hardenedConfiguration(manager: WifiManager, desired: WifiConfiguration): WifiConfiguration {
+        val base = try {
+            currentConfiguration(manager)
+        } catch (e: Throwable) {
+            Log.w(TAG, "读取系统热点配置失败，改用全新配置", e)
+            null
+        }
+        val target = base ?: WifiConfiguration()
+
+        // 加密相关 BitSet 与上游已验证能拉起 hostapd 的精简配置保持一致，
+        // 不沿用旧热点可能残留的 WEP/开放网络组合。
+        target.SSID = desired.SSID
+        target.preSharedKey = desired.preSharedKey
+        target.allowedKeyManagement = desired.allowedKeyManagement
+        copyBitSet(desired, target, "allowedAuthAlgorithms")
+        copyBitSet(desired, target, "allowedProtocols")
+        copyBitSet(desired, target, "allowedPairwiseCiphers")
+        copyBitSet(desired, target, "allowedGroupCiphers")
+
+        fillNullStrings(target)
+        Log.i(
+            TAG,
+            "启用热点配置: base=${base != null} ssid=${target.SSID} " +
+                "pskLength=${target.preSharedKey?.length ?: 0}",
+        )
+        return target
+    }
+
+    /** 公开 SDK 字段直接赋值；个别厂商裁剪过字段时反射兜底，失败不影响主流程。 */
+    private fun copyBitSet(from: WifiConfiguration, to: WifiConfiguration, name: String) {
+        try {
+            val field = WifiConfiguration::class.java.getField(name)
+            field.set(to, field.get(from))
+        } catch (e: Throwable) {
+            Log.w(TAG, "同步加密字段失败: $name ${e.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * 遍历 [WifiConfiguration] 及其父类声明的 String 字段、String 数组元素，
+     * 把 null 补成 ""。崩溃栈是 `ModifiedUtf8.countBytes` -> `writeUTF`，只涉及字符串；
+     * 基本类型和 Parcelable 字段不走这条写盘路径，无需处理。
+     *
+     * 具体补了哪些字段会打到 logcat（tag = [TAG]），ADB 恢复后可据此和
+     * `/system/framework/services.odex` 里的厂商字段逐一核对。
+     */
+    private fun fillNullStrings(config: WifiConfiguration) {
+        var clazz: Class<*>? = config.javaClass
+        while (clazz != null && clazz != Any::class.java) {
+            for (field in clazz.declaredFields) {
+                try {
+                    field.isAccessible = true
+                    when (field.type) {
+                        String::class.java -> {
+                            if (field.get(config) == null) {
+                                field.set(config, "")
+                                Log.i(TAG, "空热点字符串字段补空串: ${clazz.simpleName}.${field.name}")
+                            }
+                        }
+                        Array<String>::class.java -> {
+                            val values = field.get(config) as? Array<String?> ?: continue
+                            for (i in values.indices) {
+                                if (values[i] == null) {
+                                    values[i] = ""
+                                    Log.i(TAG, "空热点字符串数组元素补空串: ${clazz.simpleName}.${field.name}[$i]")
+                                }
+                            }
+                        }
+                    }
+                } catch (e: Throwable) {
+                    // static final 等字段改不了，跳过即可；不能因为补齐失败影响开热点。
+                    Log.w(TAG, "补齐热点字段失败: ${field.name} ${e.javaClass.simpleName}")
+                }
+            }
+            clazz = clazz.superclass
         }
     }
 
@@ -136,4 +235,6 @@ object LegacyHotspot {
     }
 
     private const val DIGITS = "0123456789"
+
+    private const val TAG = "OpenHC-LegacyAp"
 }
