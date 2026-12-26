@@ -803,6 +803,25 @@ class MainActivity : Activity() {
     }
 
     /**
+     * 临时按键探测（帕里斯帝方向盘切歌适配）：在 Activity 分发最前面记录所有物理键，
+     * 包括厂商自定义 keyCode/scanCode。只记录，不改变原有分发与消费逻辑。
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.repeatCount == 0 &&
+            (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP)
+        ) {
+            DiagLog.i(
+                "OpenHC-KeyProbe",
+                "${if (event.action == KeyEvent.ACTION_DOWN) "DOWN" else "UP"} " +
+                    "keyCode=${event.keyCode}(${KeyEvent.keyCodeToString(event.keyCode)}) " +
+                    "scanCode=${event.scanCode} source=0x${Integer.toHexString(event.source)} " +
+                    "deviceId=${event.deviceId} meta=0x${Integer.toHexString(event.metaState)}",
+            )
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    /**
      * 界面没处理的方向盘、媒体键交给 [io.github.gcbond.openhc.input.MediaKeys]：有能发键的连接时转给手机并吃掉，
      * 系统就不再把它派给别的媒体应用；没有连接时照常交给系统。
      */
