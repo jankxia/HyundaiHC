@@ -32,10 +32,23 @@ class MediaKeyForwarderTest {
     }
 
     @Test
-    fun otherKeysAndNoConnectionGoBackToTheSystem() {
+    fun callVoiceAndPlayPauseKeysMapToTheSameAndroidKeyCodes() {
+        val f = ready()
+        var t = 2000L
+        for (code in listOf(5, 6, 85, 126, 127, 231)) {
+            val down = f.onKey(code, down = true, repeatCount = 0, eventTime = ++t)
+            val up = f.onKey(code, down = false, repeatCount = 0, eventTime = ++t)
+            assertTrue(down.handled && up.handled, "键码 $code")
+            assertEquals(listOf("下$code"), down.sent())
+            assertEquals(listOf("上$code"), up.sent())
+        }
+    }
+
+    @Test
+    fun volumeAndOtherKeysGoBackToTheSystem() {
         val f = ready()
         for (code in listOf(4, 24, 25, 79, 19)) {
-            assertFalse(f.onKey(code, true, 0, 1).handled, "键码 $code 不是媒体键")
+            assertFalse(f.onKey(code, true, 0, 1).handled, "键码 $code 不是转发车控键")
         }
         val idle = MediaKeyForwarder()
         assertFalse(idle.onKey(87, true, 0, 1).handled, "没有连接时车机自己的媒体照常")
@@ -107,5 +120,8 @@ class MediaKeyForwarderTest {
         assertEquals("下一首(87)", MediaKeyForwarder.label(87))
         assertEquals("上一首(88)", MediaKeyForwarder.label(88))
         assertEquals("播放暂停(85)", MediaKeyForwarder.label(85))
+        assertEquals("接听(5)", MediaKeyForwarder.label(5))
+        assertEquals("挂断(6)", MediaKeyForwarder.label(6))
+        assertEquals("语音唤醒(231)", MediaKeyForwarder.label(231))
     }
 }

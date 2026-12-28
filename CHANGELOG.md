@@ -1,5 +1,13 @@
 # 更新记录
 
+## 0.4.2-android4-key1（330，按键兼容试验包）
+
+- 方向盘/媒体键拦截从 `onKeyDown/onKeyUp` 提前到 `dispatchKeyEvent`，避免安卓 4.4 焦点 View 或系统媒体控件先消费按键。
+- 在播放暂停、上一首、下一首、快进快退之外，增加接听（Android keyCode 5）、挂断（6）和语音助手（231）转发。
+- 音量加减仍由车机本地处理；通话中继续使用通话音量流。
+- `OpenHC-KeyProbe` 与 `OpenHC-Keys` 写入可导出的诊断日志，记录 `keyCode/scanCode/deviceId/source`，用于补厂商自定义语音或电话键。
+- 语音键 231 依赖手机协商出完整按键源设备类型；若手机未选回，会在日志中记录拒绝原因。厂商自定义键仍需按实车日志补映射。
+
 ## 0.4.1-android4（329）
 
 - 修复部分厂商安卓 4.4 车机（实测现代帕里斯帝 / Telechips tcc897x）扫码开启热点时，厂商 `WifiApConfigStore` 因扩展字符串字段为 null，在写热点配置时抛 NPE 并导致 `system_server` 重启、车机整机重启的问题。

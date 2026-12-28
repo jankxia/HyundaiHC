@@ -803,18 +803,41 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 界面没处理的方向盘、媒体键交给 [io.github.gcbond.openhc.input.MediaKeys]：有能发键的连接时转给手机并吃掉，
-     * 系统就不再把它派给别的媒体应用；没有连接时照常交给系统。
+     * 在 Activity 分发的最前面接方向盘/媒体键。安卓 4.4 上如果先经过焦点 View，部分车机媒体键会被
+     * View 或系统媒体控件吃掉，`onKeyDown` 不一定回来；因此这里直接拦截，再决定是否交给系统。
      */
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (handleVolumeKey(event)) return true
-        return io.github.gcbond.openhc.input.MediaKeys.onWindowKey(event) || super.onKeyDown(keyCode, event)
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        logSteeringKey(event)
+        if (interceptCarKey(event)) return true
+        return super.dispatchKeyEvent(event)
     }
 
-    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
-        // 音量键按下时已经调过（见 handleVolumeKey），抬起也吃掉，免得系统再调一次。
-        if (CallVolumeKeys.isVolumeKey(keyCode) && CallVolumeGate.active()) return true
-        return io.github.gcbond.openhc.input.MediaKeys.onWindowKey(event) || super.onKeyUp(keyCode, event)
+    private fun interceptCarKey(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && handleVolumeKey(event)) return true
+        // 通话音量在按下时已经调过；抬起也吃掉，免得系统再按媒体音量调一次。
+        if (
+            event.action == KeyEvent.ACTION_UP &&
+            CallVolumeKeys.isVolumeKey(event.keyCode) &&
+            CallVolumeGate.active()
+        ) {
+            return true
+        }
+        return io.github.gcbond.openhc.input.MediaKeys.onWindowKey(event)
+    }
+
+    /**
+     * 记录原车方向盘键的真实键码/扫描码。厂商自定义语音、电话或切歌键可能不在 AOSP 标准码表里，
+     * 导出的诊断日志里按 `OpenHC-KeyProbe` 过滤即可做车型映射。自动重复按下不重复落盘。
+     */
+    private fun logSteeringKey(event: KeyEvent) {
+        if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0) return
+        DiagLog.i(
+            "OpenHC-KeyProbe",
+            "dispatch action=${event.action} keyCode=${event.keyCode} scanCode=${event.scanCode} " +
+                "deviceId=${event.deviceId} source=0x${Integer.toHexString(event.source)} " +
+                "repeat=${event.repeatCount} meta=0x${Integer.toHexString(event.metaState)}",
+        )
     }
 
     /**
